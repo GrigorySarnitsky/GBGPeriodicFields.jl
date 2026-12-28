@@ -195,3 +195,9 @@ has_display(type) = any(m -> m.module in MODULES, methods(Base.show, Tuple{IO, t
   end
 
 end
+
+
+@testset "the unlocatable-point error names its causes" begin
+  message = sprint(showerror, GBGPeriodicFields.Interpolation.UnlocatablePointError())
+  @test all(occursin(message), ("NaN", "infinite", "too large"))
+end

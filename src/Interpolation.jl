@@ -447,16 +447,35 @@ end
 
 
 """
+    UnlocatablePointError()
+
+The error a transfer raises when a point has no grid cell: a coordinate is NaN, infinite, or further
+from the grid origin than ``2^{62}`` cells. It deliberately stores nothing, so raising it inside a
+device kernel allocates nothing.
+"""
+struct UnlocatablePointError <: Exception end
+
+Base.showerror(io::IO, ::UnlocatablePointError) =
+  print(io, "UnlocatablePointError: a point has a coordinate that is NaN, infinite, or too large to ",
+        "lie in any grid cell")
+
+
+"""
     _locate(coordinate, origin, spacing, number_of_grid_points)
 
 Return `(base_cell, t)` for one axis: the zero-based index `base_cell` of the left node of the cell
-containing `coordinate`, and the fractional position ``t \\in [0, 1)`` within it. Periodic wrapping of the
-stencil comes later. It is pure, kernel-safe arithmetic.
+containing `coordinate`, and the fractional position ``t \\in [0, 1)`` within it. The stencil is
+wrapped later. A coordinate with no cell raises [`UnlocatablePointError`](@ref).
 """
 @inline function _locate(coordinate::T, origin::T, spacing::T, number_of_grid_points::Int) where {T}
   continuous_index = (coordinate - origin) / spacing
-  base_cell = floor(Int, continuous_index)
-  return base_cell, continuous_index - base_cell
+  # Not `floor(Int, x)`: its `InexactError` carries the offending value, so a device kernel allocates to
+  # build it. On AMDGPU 2.8 any allocating kernel starts a host task that polls for the allocation,
+  # which slowed every transfer in a one-thread session and hung the one that raised. The comparison is
+  # false for NaN, so all three refusals are this one branch.
+  abs(continuous_index) < T(0x1p62) || throw(UnlocatablePointError())
+  base_cell = floor(continuous_index)
+  return unsafe_trunc(Int, base_cell), continuous_index - base_cell
 end
 
 
@@ -678,7 +697,9 @@ end
       # whatever order the atomics resolve, which is why this is an ORDER and not a sort: the
       # buckets are ordered, their contents are not, and nothing downstream needs them to be.
       slot = Atomix.@atomic offsets[keys[point] - Int64(1)] += Int32(1)
-      traversal[slot] = Int32(point)
+      # Truncating, since a checked `Int32(point)` allocates its error on a device; `_fill_traversal!`
+      # has refused a point count that would not fit.
+      traversal[slot] = point % Int32
     end
   end
 end
@@ -771,6 +792,8 @@ function _fill_traversal!(indices, grid::Grid3D{T}, points::PointSet, keys, coun
   coordinates = point_positions(points)
   number_of_points = npoints(points)
   number_of_points == 0 && return indices
+  number_of_points ≤ typemax(Int32) ||
+    throw(ArgumentError("a point traversal order indexes at most $(typemax(Int32)) points, got $(number_of_points)"))
   inverse_tile = ntuple(d -> T(tiles[d]) / T(grid.domain_size[d]), 3)
   origin = ntuple(d -> T(grid.origin[d]), 3)
   backend = get_backend(coordinates)
@@ -1167,16 +1190,17 @@ fresh result instead.
   [`LalescuSpline`](@ref) / [`LagrangeSpline`](@ref)) gather the nodal values of a physical-space
   field over a compact stencil, while [`DirectDFT`](@ref) and [`NUFFT`](@ref) evaluate a field in
   spectral representation in the Fourier basis; each scheme's own docstring gives its weights.
-- `traversal` — an optional traversal order from [`point_traversal_order`](@ref): a permutation of the point indices
-  saying which point each work item handles. It changes only the sequence in which points are
-  visited — the gather is bitwise unchanged — and is worth several times the
-  throughput when the points are in an order unrelated to the grid. It must name every point exactly
-  once and live in the same array family as the field; `nothing`, the default, visits them in
-  index order.
+- `traversal` — an optional [`point_traversal_order`](@ref), the order in which the points are visited.
+  It leaves the gather bitwise unchanged, and makes it several times faster when the points are stored
+  in an order unrelated to the grid. It must name every point exactly once and live in the field's
+  array family; `nothing`, the default, visits them in index order.
 
 The spline schemes are exact at grid nodes and for polynomials up to the scheme's reproduction degree
 and approximate otherwise; the spectral schemes reconstruct the band-limited field exactly
 (`DirectDFT`) or to a set tolerance (`NUFFT`).
+
+A NaN or infinite coordinate raises an error in the spline schemes and `NUFFT`; on a device, the
+vendor's kernel exception.
 """
 function interpolate!(out::AbstractPointValues, field::AbstractFieldPhysical, points::PointSet,
                       scheme::AbstractSplineScheme; traversal = nothing)
@@ -1283,12 +1307,13 @@ this operation *spreading* (immersed-boundary methods), *deposition* or *charge 
 - `β` — sets the accumulation: ``\\beta = 0`` (default) overwrites `field`, ``\\beta \\ne 0``
   accumulates onto it (the trailing weights mirror `LinearAlgebra.mul!(C, A, B, α, β)`; accumulation is the common case for a two-way-coupling
   scatter — a deposit that accumulates onto a field the same points also sample).
-- `traversal` — an optional traversal order from [`point_traversal_order`](@ref): a permutation of the point indices
-  saying which point each work item handles. It changes only the sequence in which points are
-  deposited, and since the accumulation is atomic its summation order was never fixed,
-  so the result moves by no more than it already does between runs. It must name every point exactly
-  once and live in the same array family as the field; `nothing`, the default, visits them in
-  index order.
+- `traversal` — an optional [`point_traversal_order`](@ref), the order in which the points are deposited.
+  The atomic accumulation never fixed its summation order, so the result moves by no more than it
+  already does between runs. It must name every point exactly once and live in the field's array
+  family; `nothing`, the default, visits them in index order.
+
+A NaN or infinite coordinate raises an error in the spline schemes and `NUFFT`, leaving `field` partly
+written.
 
 # References
 

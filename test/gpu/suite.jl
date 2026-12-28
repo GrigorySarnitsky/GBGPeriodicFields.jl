@@ -356,6 +356,26 @@ function run_gpu_suite(::Type{T}) where {T<:AbstractFloat}
       @test_throws ArgumentError displace!(device_dest, host_src, (T(1), device_v1))
     end
 
+    @testset "a point with no grid cell raises, and the device stays usable (decision 104)" begin
+      # The error must reach the host from inside the kernel. On AMDGPU 2.8 the former conversion
+      # hung here instead, its error being one the kernel had to allocate.
+      cell_grid = Grid3D((8, 8, 8), (T(2π), T(2π), T(2π)))
+      host_field = ScalarFieldPhysical(Array, (x, y, z) -> sin(x) * cos(y), cell_grid)
+      device_field = adapt(device_array_family(), host_field)
+      positions = T(2π) .* rand(T, 50, 3)
+      good = PointSet(copy(positions))
+      device_good = adapt(device_array_family(), good)
+      device_ones = adapt(device_array_family(), ScalarPointValues(ones(T, 50)))
+      for hostile in (T(NaN), T(Inf), -T(Inf))
+        positions[7, 2] = hostile
+        device_bad = adapt(device_array_family(), PointSet(copy(positions)))
+        @test_throws Exception (interpolate(device_field, device_bad, CatmullRom); device_synchronize())
+        @test_throws Exception (anterpolate(cell_grid, device_bad, device_ones, CatmullRom); device_synchronize())
+      end
+      @test isapprox(Array(point_values(interpolate(device_field, device_good, CatmullRom))),
+                     point_values(interpolate(host_field, good, CatmullRom)); rtol = rtol, atol = atol)
+    end
+
     @testset "moving modes between grid resolutions (decision 85)" begin
       # The device arm of the resolution verbs. The comparison is against the CPU result of the same
       # call, so a device index map that disagreed with the host one — the plausible failure, since

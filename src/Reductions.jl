@@ -1312,7 +1312,9 @@ end
   mode_1, mode_2, mode_3 = @index(Global, NTuple)
   @inbounds begin
     squared = squared_wavenumber_1[mode_1] + squared_wavenumber_2[mode_2] + squared_wavenumber_3[mode_3]
-    shell = round(Int, sqrt(squared) / fundamental)
+    # `unsafe_trunc` because a checked `round(Int, x)` allocates its error on a device. The caller has
+    # converted the corner mode's shell, the largest, with the check.
+    shell = unsafe_trunc(Int, round(sqrt(squared) / fundamental))
     folded_mode = FD == 1 ? mode_1 : FD == 2 ? mode_2 : mode_3
     weight = ifelse(folded_mode == 1 || folded_mode == nyquist_index,
                     one(fundamental), one(fundamental) + one(fundamental))
@@ -1468,7 +1470,8 @@ end
     distance_2 = min(index_2 - 1, points_2 - (index_2 - 1)) * spacing_2
     distance_3 = min(index_3 - 1, points_3 - (index_3 - 1)) * spacing_3
     separation = sqrt(distance_1^2 + distance_2^2 + distance_3^2)
-    shell = round(Int, separation / bin_width)
+    # Unchecked for the reason given in `_spectral_shell_bin_kernel!`: the caller checked the corner.
+    shell = unsafe_trunc(Int, round(separation / bin_width))
     accumulated = zero(bin_width)
     for component in 1:NC
       accumulated += data[index_1, index_2, index_3, component]

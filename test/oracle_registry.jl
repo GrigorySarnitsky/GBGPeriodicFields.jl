@@ -139,6 +139,7 @@ const ORACLE_PROVENANCE = Dict{Symbol, Tuple{Symbol, String}}(
   # domain check REFUSES must render differently, which is asserted against that check directly. The
   # parameter records get a genuinely independent oracle on top: `eval(Meta.parse(repr(scheme)))`
   # returns the scheme, with Julia's own parser as the reference.
+  :showerror => (:property, "display.jl — the message names each of the three causes"),
   :show => (:property, "display.jl — no flood, self-delimiting, refused pairs render differently, " *
                        "and the parameter records round-trip through Julia's parser"),
 

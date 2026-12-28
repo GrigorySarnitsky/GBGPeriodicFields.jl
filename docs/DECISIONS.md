@@ -4251,3 +4251,27 @@ notes (e.g. the CPU threading and the interpolation layer) rather than contradic
        which become `FFTW.ESTIMATE`; it has no `NUFFT` call and no `with_threading` call. The
        `Interpolation` parity baseline is refrozen 148 → 149 for the family form; the CUDA suite
        builds the plan from the device family and reads 695/695; `Pkg.test()` reads 11032/177.
+
+104. **A kernel's error stores nothing** (2026-12-29, owner-approved; reported by the consumer). The
+     point kernels found a coordinate's cell with `floor(Int, x)`, and the two shell-binning kernels
+     their shell with `round(Int, x)`. Both raise `InexactError`, which carries the offending value, so
+     a device kernel had to allocate it. Under AMDGPU 2.8 a kernel that can allocate starts a host task
+     that polls for the request, and in a session with one default thread that task holds up every later
+     wait on the device. At ``128^3`` with ``10^6`` points on the RX 7900 XTX the gather took 20.4 ms
+     against 4.4 ms with four threads, and `radial_spectrum` 20.5 against 0.76. A NaN coordinate hung
+     the call. AMDGPU 2.5.1 shows neither effect.
+
+     - **The error is kept.** `_locate` compares the cell index with ``2^{62}``, raises the fieldless
+       `UnlocatablePointError` if the comparison fails, and only then truncates. The comparison is false
+       for NaN, so NaN, the infinities and an unrepresentable distance are one branch. With it the same
+       rows read 4.5 ms and 0.74 ms at one thread, and a NaN coordinate raises on both AMDGPU versions.
+
+     - **Letting NaN through was declined.** It is equally fast, but a gather would return NaN and a
+       scatter would write it into a whole stencil of nodes, so every consumer would need its own check.
+
+     - **The shell kernels truncate unchecked.** Their argument comes from the grid alone, and the host
+       has already converted the corner shell, the largest, with the check. The traversal order's
+       `Int32(point)` likewise, its point count now refused on the host above `typemax(Int32)`.
+
+     - **A device names the error poorly.** The vendor raises its own kernel exception on the host, so
+       only the CPU reports `UnlocatablePointError` by name.
