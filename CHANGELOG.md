@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.2 — 2026-12-29
+
+On AMDGPU 2.8, in a session with one default thread, `interpolate`, `anterpolate`, `radial_spectrum`
+and `radial_correlation` made every wait on the device take about 20 ms, and a NaN coordinate hung the
+call. Their kernels no longer allocate, which removes both. At 128³ with 10⁶ points on an RX
+7900 XTX, `interpolate!` goes from 20.4 to 4.5 ms and `radial_spectrum` from 20.5 to 0.74 ms. Results
+are unchanged, and AMDGPU 2.5.1 was not affected.
+
+A NaN or infinite point coordinate still raises. On the CPU the error now names the coordinate as the
+cause, where it was an `InexactError`; a device reports its own kernel exception. A traversal order
+now refuses more than `typemax(Int32)` points.
+
 ## 0.1.1 — 2026-10-21
 
 The install instructions in the README and on the documentation's home page now add the fleet's

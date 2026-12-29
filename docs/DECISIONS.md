@@ -4275,3 +4275,6 @@ notes (e.g. the CPU threading and the interpolation layer) rather than contradic
 
      - **A device names the error poorly.** The vendor raises its own kernel exception on the host, so
        only the CPU reports `UnlocatablePointError` by name.
+
+     - **Verified on both vendors.** The device suite reads 581 passed with 2 recorded skips on ROCm,
+       under AMDGPU 2.5.1 and 2.8.0, and 709/709 on CUDA.
